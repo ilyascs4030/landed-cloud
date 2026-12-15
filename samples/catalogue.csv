@@ -1,0 +1,37 @@
+offer_id,product_id,product,specification,supplier,source,origin,unit_usd,moq,multiple,tier_qty,tier_usd
+T15-1,T15,Reusable cable ties,Black hook and loop • 150 mm • pack of 10,Demo A,Sample site A,China,2,120,12,300,1.8
+T15-2,T15,Reusable cable ties,Black hook and loop • 150 mm • pack of 10,Demo B,Sample site B,China,2.3,100,10,300,2.07
+T15-3,T15,Reusable cable ties,Black hook and loop • 150 mm • pack of 10,Demo C,Sample site C,Vietnam,2.8,20,5,300,2.52
+T25-1,T25,Reusable cable ties,Black hook and loop • 250 mm • pack of 10,Demo A,Sample site A,China,2.9,120,12,300,2.61
+T25-2,T25,Reusable cable ties,Black hook and loop • 250 mm • pack of 10,Demo B,Sample site B,China,3.33,100,10,300,3.0
+T25-3,T25,Reusable cable ties,Black hook and loop • 250 mm • pack of 10,Demo C,Sample site C,Vietnam,4.06,20,5,300,3.65
+MUG-1,MUG,Ceramic coffee mug,White • handle • 330 ml,Demo A,Sample site A,China,3.2,120,12,300,2.88
+MUG-2,MUG,Ceramic coffee mug,White • handle • 330 ml,Demo B,Sample site B,China,3.68,100,10,300,3.31
+MUG-3,MUG,Ceramic coffee mug,White • handle • 330 ml,Demo C,Sample site C,Vietnam,4.48,20,5,300,4.03
+PAD-1,PAD,Desk mat,Grey felt • 60 × 30 cm,Demo A,Sample site A,China,4.5,120,12,300,4.05
+PAD-2,PAD,Desk mat,Grey felt • 60 × 30 cm,Demo B,Sample site B,China,5.17,100,10,300,4.66
+PAD-3,PAD,Desk mat,Grey felt • 60 × 30 cm,Demo C,Sample site C,Vietnam,6.3,20,5,300,5.67
+BOOK-1,BOOK,Spiral notebook,Blue cover • A5 • 80 pages,Demo A,Sample site A,China,1.9,120,12,300,1.71
+BOOK-2,BOOK,Spiral notebook,Blue cover • A5 • 80 pages,Demo B,Sample site B,China,2.18,100,10,300,1.97
+BOOK-3,BOOK,Spiral notebook,Blue cover • A5 • 80 pages,Demo C,Sample site C,Vietnam,2.66,20,5,300,2.39
+CLIP-1,CLIP,Binder clips,Black steel • 25 mm • pack of 12,Demo A,Sample site A,China,1.25,120,12,300,1.12
+CLIP-2,CLIP,Binder clips,Black steel • 25 mm • pack of 12,Demo B,Sample site B,China,1.44,100,10,300,1.29
+CLIP-3,CLIP,Binder clips,Black steel • 25 mm • pack of 12,Demo C,Sample site C,Vietnam,1.75,20,5,300,1.57
+PEN-1,PEN,Pencil holder,Round black mesh • 10 cm tall,Demo A,Sample site A,China,2.15,120,12,300,1.94
+PEN-2,PEN,Pencil holder,Round black mesh • 10 cm tall,Demo B,Sample site B,China,2.47,100,10,300,2.23
+PEN-3,PEN,Pencil holder,Round black mesh • 10 cm tall,Demo C,Sample site C,Vietnam,3.01,20,5,300,2.71
+STAND-1,STAND,Laptop stand,Silver aluminium • folding • 15 inch,Demo A,Sample site A,China,9.7,120,12,300,8.73
+STAND-2,STAND,Laptop stand,Silver aluminium • folding • 15 inch,Demo B,Sample site B,China,11.15,100,10,300,10.04
+STAND-3,STAND,Laptop stand,Silver aluminium • folding • 15 inch,Demo C,Sample site C,Vietnam,13.58,20,5,300,12.22
+TAPE-1,TAPE,Tape dispenser,Black desktop • 19 mm,Demo A,Sample site A,China,2.38,120,12,300,2.14
+TAPE-2,TAPE,Tape dispenser,Black desktop • 19 mm,Demo B,Sample site B,China,2.74,100,10,300,2.46
+TAPE-3,TAPE,Tape dispenser,Black desktop • 19 mm,Demo C,Sample site C,Vietnam,3.33,20,5,300,3.0
+SC-1,SC,Office scissors,Black handles • 18 cm,Demo A,Sample site A,China,1.43,120,12,300,1.29
+SC-2,SC,Office scissors,Black handles • 18 cm,Demo B,Sample site B,China,1.64,100,10,300,1.48
+SC-3,SC,Office scissors,Black handles • 18 cm,Demo C,Sample site C,Vietnam,2.0,20,5,300,1.8
+RULER-1,RULER,Wooden ruler,Natural wood • 30 cm,Demo A,Sample site A,China,0.85,120,12,300,0.77
+RULER-2,RULER,Wooden ruler,Natural wood • 30 cm,Demo B,Sample site B,China,0.98,100,10,300,0.88
+RULER-3,RULER,Wooden ruler,Natural wood • 30 cm,Demo C,Sample site C,Vietnam,1.19,20,5,300,1.07
+BAG-1,BAG,Canvas tote bag,Beige • two handles • 38 × 42 cm,Demo A,Sample site A,China,3.1,120,12,300,2.79
+BAG-2,BAG,Canvas tote bag,Beige • two handles • 38 × 42 cm,Demo B,Sample site B,China,3.56,100,10,300,3.21
+BAG-3,BAG,Canvas tote bag,Beige • two handles • 38 × 42 cm,Demo C,Sample site C,Vietnam,4.34,20,5,300,3.91
