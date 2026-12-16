@@ -1,5 +1,8 @@
 """User-initiated catalogue calls. No site crawling or scheduled harvesting."""
 
+import logging, unicodedata
+from packs import normalize
+import taxonomy as tax
 import json, time, re
 from urllib.parse import urlsplit
 from decimal import Decimal as D
@@ -12,7 +15,7 @@ from intelligence import photo, words as words
 PROFILE = (
     "https://shopify.dev/ucp/agent-profiles/2026-08-25/valid-with-capabilities.json"
 )
-SOURCES = ["Shopify", "SupplyClub"]
+SOURCES = ["Shopify", "SupplyClub", "Contarmarket"]
 
 
 def https(url):
@@ -35,7 +38,7 @@ def call(url, **kw):
     with requests.request(
         "POST" if "json" in kw else "GET",
         url,
-        timeout=(18, 20),
+        timeout=(30, 35),
         allow_redirects=False,
         **kw,
     ) as r:
@@ -43,6 +46,7 @@ def call(url, **kw):
             raise ValueError("HTTP " + str(r.status_code))
         if len(r.content) > 20_000_000:
             raise ValueError("Large response")
+        r.encoding = "utf-8"
         if r.text.lstrip().startswith(("event:", "data:")):
             return next(
                 json.loads(l[5:])
@@ -61,7 +65,10 @@ def rpc(url, name, args):
             "method": "tools/call",
             "params": {"name": name, "arguments": args},
         },
-        headers={"Accept": "application/json, text/event-stream"},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
     )
     if "error" in r or r["result"].get("isError"):
         raise ValueError("Provider declined")
@@ -109,17 +116,53 @@ def offer(
 
 
 def shop(q, profile=PROFILE):
-    x = rpc(
-        "https://catalog.shopify.com/api/ucp/mcp",
-        "search_catalog",
-        {
-            "meta": {"ucp-agent": {"profile": profile}},
-            "catalog": {
+    q = " ".join(
+        "".join(
+            c if c.isprintable() else " " for c in unicodedata.normalize("NFKC", q)
+        ).split()
+    )[:200].strip()
+    if not q or not https(profile) or "#" in profile:
+        raise ValueError("Invalid query or agent profile")
+    simple = tax.cat(q) or " ".join(re.findall(r"[^\W_]+", q)[:5]) or q
+    # A bad custom agent profile returns HTTP 422 on every search (seen live
+    # 2026-12-15). After the minimal-query retry, fall back to the public
+    # profile so the live site keeps returning results.
+    attempts = [
+        (
+            {
                 "query": q,
                 "filters": {"ships_to": {"country": "US"}, "available": True},
+                "pagination": {"limit": 10},
             },
-        },
-    )
+            profile,
+        ),
+        ({"query": simple}, profile),
+    ]
+    if profile != PROFILE:
+        attempts.append(({"query": simple}, PROFILE))
+    for i, (catalog, use_profile) in enumerate(attempts):
+        try:
+            x = rpc(
+                "https://catalog.shopify.com/api/ucp/mcp",
+                "search_catalog",
+                {"meta": {"ucp-agent": {"profile": use_profile}}, "catalog": catalog},
+            )
+            break
+        except (ValueError, requests.RequestException) as exc:
+            reason = (
+                str(exc)
+                if re.fullmatch("HTTP [0-9]{3}", str(exc))
+                else type(exc).__name__
+            )
+            logging.warning(
+                "Shopify search_catalog %s attempt=%d query_length=%d profile_host=%s",
+                reason,
+                i + 1,
+                len(q),
+                urlsplit(use_profile).hostname,
+            )
+            if i == len(attempts) - 1 or reason in ("HTTP 401", "HTTP 403", "HTTP 429"):
+                raise
     rows = []
     for p in x["products"]:
         for v in p.get("variants", []):
@@ -149,7 +192,7 @@ def shop(q, profile=PROFILE):
                 )
             except (KeyError, TypeError, ArithmeticError, ValueError):
                 continue
-    return rows
+    return [normalize(dict(r, retried=bool(i))) for r in rows]
 
 
 def club(q):
@@ -162,17 +205,20 @@ def club(q):
             if not p.get("purchasable") or p.get("availability") != "available":
                 continue
             rows.append(
-                offer(
-                    "SupplyClub",
-                    p["product_id"],
-                    p["name"],
-                    p["price"],
-                    p.get("case_configuration") or "Confirm pack",
-                    "SupplyClub",
-                    p["url"],
-                    p.get("image_url"),
-                    p.get("gtin"),
-                    moq=1,
+                normalize(
+                    offer(
+                        "SupplyClub",
+                        p["product_id"],
+                        p["name"],
+                        p["price"],
+                        p.get("case_configuration") or "Confirm pack",
+                        "SupplyClub",
+                        p["url"],
+                        p.get("image_url"),
+                        p.get("gtin"),
+                        moq=1,
+                    ),
+                    p.get("units_per_case", p.get("case_quantity")),
                 )
             )
         except (KeyError, TypeError, ArithmeticError, ValueError):
@@ -199,6 +245,7 @@ def fetch(q, providers, profile=PROFILE):
     funcs = {
         "Shopify": lambda: shop(q, profile),
         "SupplyClub": lambda: club(q),
+        "Contarmarket": lambda: contar(q),
     }
     rows = {}
     status = []
@@ -207,7 +254,10 @@ def fetch(q, providers, profile=PROFILE):
         for k, j in jobs.items():
             try:
                 items = j.result()
-                status.append(f"{k} · {len(items)}")
+                status.append(
+                    f"{k} · {len(items)}"
+                    + (" after retry" if items and items[0].get("retried") else "")
+                )
                 rows.update({o["offer_id"]: o for o in items})
             except Exception as err:
                 note = (
@@ -215,7 +265,16 @@ def fetch(q, providers, profile=PROFILE):
                     if re.fullmatch("HTTP [0-9]{3}", str(err))
                     else "unavailable"
                 )
-                status.append(k + " · " + note)
+                status.append(
+                    k
+                    + " · "
+                    + note
+                    + (" · check UCP profile and request" if note == "HTTP 422" else "")
+                )
+                if k == "Shopify" and not any(
+                    p in providers for p in ["SupplyClub", "Contarmarket"]
+                ):
+                    status.append("Enable SupplyClub or Contarmarket for fallback")
     return list(rows.values()), status
 
 
@@ -248,7 +307,7 @@ def picture(url):
     ):
         return None
     try:
-        with requests.get(url, stream=True, timeout=(3, 6), allow_redirects=False) as r:
+        with requests.get(url, stream=True, timeout=(12, 15), allow_redirects=False) as r:
             if r.status_code != 200:
                 return None
             buf = bytearray()
@@ -263,3 +322,37 @@ def picture(url):
 
 def rank(rows, im, clip, kind=None):
     return visual.rank(rows, im, clip, kind or suggest(im, clip), picture)
+
+
+def contar(q):
+    data = rpc(
+        "https://mcp.contarmarket.com/api/mcp",
+        "search_products",
+        {"query": q[:200], "limit": 20},
+    )
+    result = []
+    for p in data["products"]:
+        status = p["stock_status"]
+        count = p["available_packs"]
+        if status == "out_of_stock" or count == 0 or not p["sku"]:
+            continue
+        price = p["regular_pack_price"]
+        if not re.fullmatch(r"\$[0-9,]+\.\d{2}", price):
+            continue
+        note = (
+            str(count) + " packs available"
+            if count is not None
+            else status.replace("_", " ")
+        )
+        result.append(
+            offer(
+                "Contarmarket",
+                p["sku"],
+                "PER PACK · " + p["product"],
+                price[1:].replace(",", ""),
+                f"SKU {p['sku']} · {note} · regular USD/pack",
+                "Contarmarket",
+                packs=count,
+            )
+        )
+    return [normalize(r) for r in result]

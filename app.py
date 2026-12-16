@@ -1,5 +1,7 @@
 """Landed • cloud sourcing workspace. Run with streamlit run app.py."""
 
+import watch
+import taxonomy as tx
 import csv, os, time
 from datetime import datetime, timezone
 import visual as VISION
@@ -153,6 +155,18 @@ def fetch_online(q, providers, im, clip, extra, need, cap, strict, kind=None):
     start = time.time()
     profile = M.https(os.getenv("LANDED_PROFILE", "")) or M.PROFILE
     offers, status = M.fetch(term, providers, profile)
+    if (
+        im is not None
+        and kind in tx.BED
+        and kind != "bedding"
+        and not q
+        and "Shopify" in providers
+    ):
+        # A broad second page of candidates can contain the same photograph
+        # even if the supplier title uses another term for this type.
+        more, notes = M.fetch("bedding", ["Shopify"], profile)
+        offers = list({o["offer_id"]: o for o in offers + more}.values())
+        status.extend("Bedding · " + note for note in notes)
     if "Shopify" in providers and profile == M.PROFILE:
         status.append("Test profile")
     if extra:
@@ -162,22 +176,44 @@ def fetch_online(q, providers, im, clip, extra, need, cap, strict, kind=None):
             st.error("Check your supplier CSV.")
             st.stop()
         for o in csvrows:
-            if not M.words(term) & M.words(
-                o["product"] + " " + o["specification"] + " " + o["product_id"]
-            ):
-                continue
             o["offer_id"] = "CSV:" + o["offer_id"]
             o["csv"] = True
             offers.append(o)
-    offers = [
-        o for o in offers if o["moq"] <= cap and not (strict and o.get("unknown"))
-    ]
+    accepted = []
+    rejected = []
+    for o in offers:
+        why = tx.reason(term, o["product"], o["specification"], o["product_id"])
+        if (
+            im is not None
+            and kind not in tx.BED
+            and not q
+            and VISION.title_ok(kind, o["product"])
+        ):
+            why = ""
+        if not why and o["unit_usd"] is None:
+            why = f"USD {o['case_usd']} per case · missing or invalid units per case"
+            status.append(why)
+        if not why and (
+            o["moq"] > cap
+            or strict
+            and o.get("unknown")
+            or o.get("packs") is not None
+            and o["packs"] * o.get("units_per_case", 1) < need
+        ):
+            why = "stock or MOQ filter"
+        if why:
+            rejected.append((len(tx.tokens(term) & tx.tokens(o["product"])), why))
+        else:
+            accepted.append(o)
+    offers = accepted
+    status.append(f"{len(offers)} eligible")
     if not offers:
-        st.warning(
-            "No close match. Check the product type or filters."
-            if im is not None
-            else "No eligible offers. Try another name or change the filters."
+        detail = (
+            max(rejected)[1]
+            if rejected
+            else "no supplier candidates · check source status"
         )
+        st.warning("No relevant match found · " + detail)
         st.caption("  /  ".join(status))
         st.stop()
     if im is not None:
@@ -187,7 +223,7 @@ def fetch_online(q, providers, im, clip, extra, need, cap, strict, kind=None):
         offers = safely(M.rank, offers, im, clip, kind)
         if not offers:
             st.warning(
-                "No close match. Try a clearer photo or remove it for text search."
+                "No relevant match found · no usable thumbnail passed the visual cutoff."
             )
             st.caption("  /  ".join(status))
             st.stop()
@@ -220,6 +256,8 @@ def links(o):
 
 
 def bookmark(o, b):
+    qty, usd, _ = price(o, b["need"])
+    watch.save(o, qty, usd)
     if o.get("url"):
         name = st.text_input(
             "Your bookmark name", key="f_book" + digest(o["offer_id"]), max_chars=80
@@ -258,7 +296,7 @@ def extra_choices(b, pid, items):
 
         def show(k):
             o = lookup[k]
-            return f"{o['supplier']} · {o['product']} · {o['specification']} · USD {price(o, b['need'])[1]}"
+            return f"{o['supplier']} · {o['product']} · {o['specification']} · USD {display_price(price(o, b['need'])[1])}"
 
         sel = st.multiselect(
             "I checked these variants",
@@ -276,6 +314,7 @@ def settings():
         with a:
             brand()
         with b.popover("Settings", icon=":material/tune:", width="stretch"):
+            watch.dashboard()
             library()
             st.caption(
                 "Back up searches before refreshing. Search terms go to selected providers."
@@ -317,9 +356,15 @@ def type_choice(im, raw, model, scope, q):
     ref = digest(scope, raw)
     if S.get("identified", ("",))[0] != ref:
         with st.spinner("Identifying product…"):
-            guess = safely(M.suggest, im, model)
+            guess = safely(VISION.classify, model, im)
         S.identified = (ref, guess)
-    guess = S.identified[1]
+    guess, low, others, hints = S.identified[1]
+    if low:
+        st.caption("Best estimate · alternatives: " + ", ".join(others))
+    st.caption(
+        "Suggested search · " + " ".join(hints + [guess]) + " · verify attributes"
+    )
+
     types = sorted(VISION.TYPES)
     if guess == "gloves":
         priority = ["motorcycle gloves", "cycling gloves", "boxing gloves", "gloves"]
@@ -327,7 +372,7 @@ def type_choice(im, raw, model, scope, q):
         default = next((x for x in priority[:3] if VISION.title_ok(x, q)), None)
         label = "Gloves · Choose type"
     else:
-        default = guess
+        default = tx.cat(q) or guess
         label = "Product type" if guess else "Unsure · Choose product type"
     if (
         not guess
@@ -363,6 +408,10 @@ def local_matches(offers, kind, im, model, demo, uploads):
 
     rows = [dict(o, image=o["product_id"]) for o in offers if o["product_id"] in images]
     valid = VISION.rank(rows, im, model, kind, load)
+    matches = {o["offer_id"]: o for o in valid}
+    for o in offers:
+        if o["offer_id"] in matches:
+            o.update(matches[o["offer_id"]])
     return list(dict.fromkeys(o["product_id"] for o in valid))
 
 
@@ -380,9 +429,12 @@ def first():
             label_visibility="collapsed",
         )
         if online:
+            watch.discovery()
             data = b""
             available = (
-                M.SOURCES if os.getenv("LANDED_SHOPIFY", "1") != "0" else ["SupplyClub"]
+                M.SOURCES
+                if os.getenv("LANDED_SHOPIFY", "1") != "0"
+                else ["SupplyClub", "Contarmarket"]
             )
             with st.expander("Sources & filters"):
                 providers = st.multiselect(
@@ -402,6 +454,12 @@ def first():
             uploaded = filebox("csv", "Supplier CSV", ["csv"])
             if not uploaded:
                 st.caption("Use one product ID per exact variant and pack size.")
+                st.download_button(
+                    "Case pricing template",
+                    (SAMPLE.parent / "cases.csv").read_bytes(),
+                    "cases.csv",
+                    "text/csv",
+                )
                 st.download_button(
                     "Download template",
                     SAMPLE.read_bytes(),
@@ -494,9 +552,21 @@ def first():
                         kind,
                     )
                 return
-            filtered = [o for o in offers if o["moq"] <= cap]
+            filtered = [
+                o
+                for o in offers
+                if (o.get("packs") is None or o["packs"] >= need) and o["moq"] <= cap
+            ]
             if not filtered:
                 st.error("No offer meets that MOQ limit. Increase it and try again.")
+                st.stop()
+            why = [
+                tx.reason(q, o["product"], o["specification"], o["product_id"])
+                for o in filtered
+            ]
+            filtered = [o for o, r in zip(filtered, why) if not r]
+            if not filtered:
+                st.warning("No relevant match found · " + why[0])
                 st.stop()
             clip = model
             if im is not None and not clip:
@@ -507,9 +577,10 @@ def first():
                     ids = safely(local_matches, filtered, kind, im, clip, demo, uploads)
                 else:
                     ids = search(filtered, q, None, clip, hint)
+
             if not ids:
                 st.warning(
-                    "No close match. Try Online or remove the photo."
+                    "No relevant match found · missing photo or insufficient visual agreement."
                     if im is not None
                     else "No matches. Try a shorter name or browse with an empty search."
                 )
@@ -555,15 +626,27 @@ def first():
             st.caption("Fictional offers only. No live feeds.")
 
 
+def display_price(u):
+    return (
+        format(u, ".8f").rstrip("0").rstrip(".")
+        if u >= D("0.00000001")
+        else format(u, "f")
+    )
+
+
 def compare(b):
     groups = b["groups"]
     ids = list(groups)
 
     def label(k):
         o = groups[k][0]
+        prefix = f"{o['match']} {o['confidence']}% · " if "match" in o else ""
         if b.get("online"):
-            return f"{o['product']} · {o['supplier']} · USD {price(o, b['need'])[1]}"
-        return f"{k} · {o['product']} — {o['specification']}"
+            return (
+                prefix
+                + f"{o['product']} · {o['supplier']} · USD {display_price(price(o, b['need'])[1])}"
+            )
+        return prefix + f"{k} · {o['product']} — {o['specification']}"
 
     live = b.get("online")
     if live:
@@ -586,7 +669,10 @@ def compare(b):
             "Product variant", ids, format_func=label, key="f_pid" + b["sig"]
         )
         if b["similar"]:
-            st.caption("Suggested match · Check model, size and pack.")
+            best = groups[pid][0]
+            st.caption(
+                f"{best['match']} · {best['confidence']}% confidence · {best['reason']} · verify SKU"
+            )
         if live:
             if not b["similar"]:
                 st.caption("Check pack size and export availability.")
@@ -606,7 +692,9 @@ def compare(b):
                     "Step": o["multiple"],
                     "Order": n,
                     "Extra": n - b["need"],
-                    "Unit USD": str(u),
+                    "Case USD": str(o.get("case_usd", "—")),
+                    "Units / case": o.get("units_per_case", "—"),
+                    "Unit USD": display_price(u),
                     "Goods USD": fmt(g),
                 }
             )
@@ -653,9 +741,11 @@ def compare(b):
                         offer_card(info[i])
                     st.button(
                         "Selected" if i == idx else "Select offer",
-                        icon=":material/check_circle:"
-                        if i == idx
-                        else ":material/radio_button_unchecked:",
+                        icon=(
+                            ":material/check_circle:"
+                            if i == idx
+                            else ":material/radio_button_unchecked:"
+                        ),
                         key="choose" + str(i),
                         width="stretch",
                         on_click=S.__setitem__,
@@ -706,7 +796,8 @@ def compare(b):
             {
                 "Variant": label(k),
                 "Supplier prices in USD per unit": " / ".join(
-                    f"{o['supplier']}  {price(o, b['need'])[1]}" for o in items
+                    f"{o['supplier']}  {display_price(price(o, b['need'])[1])}"
+                    for o in items
                 ),
             }
             for k, items in groups.items()
@@ -773,7 +864,11 @@ def saved():
 
 def landed(b):
     o = S.offer
-    n, _, goods = price(o, b["need"])
+    n, unit, goods = price(o, b["need"])
+    if o.get("units_per_case"):
+        st.caption(
+            f"{n//o['units_per_case']} cases × USD {o['case_usd']} · {o['units_per_case']} per case · USD {display_price(unit)} per unit"
+        )
     country = st.selectbox("Import destination", list(COUNTRY), key="f_destination")
     cur, source, url = COUNTRY[country]
     pk = cur == "PKR"
@@ -976,12 +1071,18 @@ def evidence(o, key):
         "Current written quote",
         "Payment protection verified",
     ]
-    count = sum(
+    flags = [
         st.checkbox(label, key=key + "trust" + str(i)) for i, label in enumerate(checks)
-    )
-    st.progress(count / len(checks), text=f"{count} of {len(checks)} checks documented")
-    if st.checkbox("Bank details conflict", key=key + "conflict"):
-        st.error("Hold payment. Verify the beneficiary independently.")
+    ]
+    conflict = st.checkbox("Bank details conflict", key=key + "conflict")
+    points = watch.score(flags, conflict)
+    st.progress(points, text=f"Evidence coverage · {points}/100")
+    if conflict or not all(flags[:2]):
+        (st.error if conflict else st.warning)(
+            "Hold payment. Confirm identity and beneficiary independently."
+        )
+    elif not all(flags):
+        st.warning("Review missing evidence before ordering.")
     st.caption("Self-check only · No guarantee")
 
 

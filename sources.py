@@ -33,7 +33,9 @@ def validate(raw):
     if len(raw) > 2_000_000:
         raise ValueError("Use a CSV under 2 MB.")
     it = csv.reader(io.StringIO(raw.decode("utf-8-sig")), strict=True)
-    if next(it, None) != FIELDS:
+    header = next(it, None)
+    case_mode = header == FIELDS + ["case_usd", "units_per_case"]
+    if not case_mode and header != FIELDS:
         raise ValueError("Use the exact headings and order in the template.")
     offers = []
     ids = set()
@@ -41,6 +43,23 @@ def validate(raw):
     for n, row in enumerate(it, 2):
         if not row:
             continue
+        if case_mode and len(row) == len(FIELDS) + 2:
+            case, qty = row[-2:]
+            row = row[:-2]
+            if case or qty:
+                if (
+                    row[7]
+                    or row[10]
+                    or row[11]
+                    or row[9] != "1"
+                    or not re.fullmatch(r"[1-9][0-9]{0,5}", qty)
+                ):
+                    raise ValueError(
+                        f"Row {n}: use a positive case quantity, blank unit and tiers, and multiple 1."
+                    )
+                row[7] = case
+        elif case_mode:
+            raise ValueError(f"Row {n}: missing case columns.")
         if (
             len(row) != len(FIELDS)
             or any(not s.strip() for s in row[:10])
@@ -84,6 +103,15 @@ def validate(raw):
             raise ValueError(
                 f"Row {n}: enter positive prices and whole quantities. Complete both tier fields or neither."
             ) from None
+        if case_mode and case:
+            size = int(qty)
+            o.update(
+                case_usd=o["unit_usd"],
+                units_per_case=size,
+                unit_usd=o["unit_usd"] / size,
+                multiple=size,
+                moq=size * o["moq"],
+            )
         offers.append(o)
     if not 1 <= len(offers) <= 2000 or len(variants) > 250:
         raise ValueError(

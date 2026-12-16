@@ -9,11 +9,18 @@ def fmt(x):
 
 
 def price(o, need):
+    if "case_usd" in o:
+        size = o["units_per_case"]
+        if not size:
+            raise ValueError("Confirm units per case before costing")
+        cases = (max(need, o["moq"]) + size - 1) // size
+        return cases * size, o["case_usd"] / D(size), o["case_usd"] * cases
     n = max(o["moq"], need)
     n = ((n + o["multiple"] - 1) // o["multiple"]) * o["multiple"]
     unit = o["tier_usd"] if o["tier_qty"] and n >= o["tier_qty"] else o["unit_usd"]
-    for minimum, discounted in o.get("tiers",[]):
-        if n >= minimum: unit = discounted
+    for minimum, discounted in o.get("tiers", []):
+        if n >= minimum:
+            unit = discounted
     return n, unit, n * unit
 
 

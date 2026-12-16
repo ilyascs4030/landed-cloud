@@ -185,10 +185,15 @@ def offer_card(row):
         price += ".00"
     elif len(price.split(".")[1]) == 1:
         price += "0"
+    pack = (
+        f"<small>Case USD {row['Case USD']} · {row['Units / case']} units / case</small>"
+        if row.get("Case USD", "—") != "—"
+        else ""
+    )
     name = escape(str(row["Supplier"]))
     code = escape(str(row["Offer"]))
     html(
-        f"""<div class="ticket">{name}<small>{code} · {escape(row["Origin"])}</small><strong>${price} / unit</strong><small>MOQ {row["MOQ"]} · Order {row["Order"]}</small><section>Goods <b>${row["Goods USD"]}</b></section></div>"""
+        f"""<div class="ticket">{name}<small>{code} · {escape(row["Origin"])}</small><strong>${price} / unit</strong>{pack}<small>MOQ {row["MOQ"]} · Order {row["Order"]}</small><section>Goods <b>${row["Goods USD"]}</b></section></div>"""
     )
 
 

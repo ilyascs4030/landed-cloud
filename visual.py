@@ -1,6 +1,8 @@
 """Local, conservative category and image gates. Scores are cosines, not probabilities."""
 
-import re, unicodedata
+import re, unicodedata, subprocess, io
+import taxonomy as tx
+from pathlib import Path
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -24,13 +26,16 @@ EXTRA = "paper cups|plastic cups|coffee cup lids|paper plates|takeout containers
     "|"
 )
 LABELS.update({x: x for x in EXTRA})
+LABELS.update(tx.BED)
 TYPES = tuple(x for x in LABELS if x != "other")
-MIN_VISUAL = 0.64
+MIN_VISUAL = 0.755
 MIN_TYPE = 0.20
 GAP = 0.012
 
 
 def family(t):
+    if t in tx.BED:
+        return "bedding"
     if t.endswith("gloves"):
         return "gloves"
     if t in ("bag", "handbag", "backpack"):
@@ -45,7 +50,10 @@ def prototypes():
     from pathlib import Path
 
     with np.load(Path(__file__).with_name("labels.npz"), allow_pickle=False) as z:
-        return z["names"].tolist(), z["vectors"]
+        with np.load(Path(__file__).with_name("home.npz")) as h:
+            return z["names"].tolist() + h["names"].tolist(), np.vstack(
+                [z["vectors"], h["vectors"]]
+            )
 
 
 def scores(model, v):
@@ -56,16 +64,51 @@ def scores(model, v):
     return sorted(out.items(), key=lambda x: -x[1])
 
 
-def detect(model, im):
-    result = scores(model, model.image(im))
-    name, best = result[0]
-    lead = best - next(x for t, x in result if family(t) != family(name))
-    if name == "other" or best < MIN_TYPE or lead < GAP:
+def ocr(im):
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    try:
+        proc = subprocess.run(
+            ["tesseract", "stdin", "stdout", "--psm", "11"],
+            input=buf.getvalue(),
+            capture_output=True,
+            timeout=3,
+        )
+        return clean(proc.stdout.decode(errors="ignore"))[:300]
+    except (OSError, subprocess.TimeoutExpired):
         return ""
-    # These disciplines share silhouettes. Ask, even when the top score looks strong.
+
+
+def classify(model, im):
+    v = model.image(im)
+    results = [(n, x) for n, x in scores(model, v) if n != "other"]
+    name, best = results[0]
+    text = ocr(im)
+    typed = tx.cat(text)
+    if typed and any(k == typed and best - x < 0.055 for k, x in results):
+        name = typed
+    low = best < MIN_TYPE or best - results[1][1] < GAP
     if family(name) == "gloves":
-        return "gloves"
-    return name
+        name = "gloves"
+    hints = []
+    if name in tx.BED:
+        with np.load(Path(__file__).with_name("traits.npz")) as z:
+            sims = dict(zip(z["names"].tolist(), z["vectors"] @ v))
+        for words in tx.ATTR[:3]:
+            top = sorted(words.split(), key=sims.get, reverse=True)
+            if sims[top[0]] - sims[top[1]] > 0.012:
+                hints.append(top[0])
+    hints.extend(sorted(set().union(*tx.attrs(text))))
+    return (
+        name,
+        low,
+        [k for k, x in results if k != name][:3],
+        list(dict.fromkeys(hints)),
+    )
+
+
+def detect(model, im):
+    return classify(model, im)[0]
 
 
 def clean(value):
@@ -75,6 +118,8 @@ def clean(value):
 
 
 def title_ok(kind, title):
+    if kind in tx.BED:
+        return not tx.reason(kind, title)
     s = clean(title)
 
     def hit(pattern):
@@ -164,39 +209,111 @@ def query(kind, text):
     return (kind + " " + text)[:200]
 
 
+def fingerprints(im):
+    # Spatial dHash and aligned luminance/color grids at multiple fields of view.
+    w, h = im.size
+    for f in (0, 0.025, 0.05, 0.08, 0.12):
+        a = (
+            np.asarray(
+                im.convert("RGB").resize(
+                    (40, 40), box=(w * f, h * f, w * (1 - f), h * (1 - f))
+                ),
+                dtype=np.float32,
+            )
+            / 255
+        )
+        y = a.mean(axis=2)
+        diff = np.stack(np.gradient(y))
+        yield a, y, diff
+
+
+def compare_fp(left, right):
+    best = (-1, 0, 0)
+    for i, (a, y, g) in enumerate(left):
+        for j, (b, z, h) in enumerate(right):
+            if i and j and i != j:
+                continue
+            mask = (abs(g) + abs(h)) > 0.034
+            edge = (
+                float(((g[mask] > 0) == (h[mask] > 0)).mean())
+                if mask.sum() > 50
+                else 0.0
+            )
+            color = 1 - float(abs(a - b).mean())
+            structure = float(
+                ((y - y.mean()) * (z - z.mean())).mean() / (y.std() * z.std() + 1e-6)
+            )
+            score = 0.40 * structure + 0.32 * edge + 0.28 * color
+            best = max(best, (score, edge, color))
+    return best
+
+
 def rank(rows, im, model, kind, loader):
     if kind not in TYPES:
         return []
-    v = model.image(im)
-    # A manual correction can resolve close classes, never force an unrelated family.
-    evidence = scores(model, v)
-    support = max(x for t, x in evidence if family(t) == family(kind))
-    if support < MIN_TYPE or evidence[0][1] - support > 0.032:
+    vec = model.image(im)
+    evidence = scores(model, vec)
+    support = max(x for k, x in evidence if family(k) == family(kind))
+    if evidence[0][1] - support > 0.05 and evidence[0][0] != "other":
         return []
-    candidates = [r for r in rows if title_ok(kind, r["product"])]
-    # Group identical thumbnail requests, then keep only well supported matches.
+    fp = list(fingerprints(im))
+    text = set(ocr(im).split())
     unique = {}
-    for o in candidates:
-        url = o.get("image")
-        if url:
-            unique.setdefault(url, []).append(o)
+    for row in rows:
+        if row.get("image") and title_ok(kind, row["product"]):
+            unique.setdefault(row["image"], []).append(row)
     urls = list(unique)[:20]
-    if not urls:
-        return []
-    result = []
-    with ThreadPoolExecutor(2) as pool:
+    found = []
+    with ThreadPoolExecutor(6) as pool:
         for url, pic in zip(urls, pool.map(loader, urls)):
             if pic is None:
                 continue
-            w = model.image(pic)
-            sim = float(v @ w)
-            if not np.isfinite(sim) or sim < MIN_VISUAL:
+            score, edge, color = compare_fp(fp, list(fingerprints(pic)))
+            v = model.image(pic)
+            sim = float(vec @ v)
+            if not np.isfinite(sim):
                 continue
-            other, confidence = scores(model, w)[0]
-            if family(other) != family(kind) or confidence < MIN_TYPE:
-                continue
+            shape = min(
+                im.width * pic.height / (im.height * pic.width),
+                im.height * pic.width / (im.width * pic.height),
+            )
+            if score >= 0.956 and color >= 0.951 and sim >= 0.89 and shape > 0.85:
+                tag = "Exact match"
+                points = min(99, round(95 + 4 * score))
+                why = "same image fingerprint and colors"
+            elif score >= 0.835 and color >= 0.84 and sim >= 0.80 and edge > 0.76:
+                tag = "Near-exact"
+                points = min(96, round(78 + 18 * score))
+                why = "close contours, pattern and visual embedding"
+            else:
+                if sim < MIN_VISUAL or color < 0.57:
+                    continue
+                other, conf = scores(model, v)[0]
+                if family(other) != family(kind) or conf < MIN_TYPE:
+                    continue
+                tag = "Similar"
+                points = min(89, round(70 * sim + 12 * color + 6 * shape))
+                why = "same type and similar appearance"
             small = pic.copy()
             small.thumbnail((380, 380))
             for item in unique[url]:
-                result.append(dict(item, visual=sim, thumb=small))
-    return sorted(result, key=lambda r: -r["visual"])
+                shared = {
+                    t for t in text & set(clean(item["product"]).split()) if len(t) > 3
+                }
+                bonus = min(3, len(shared))
+                confidence = min(
+                    {"Similar": 89, "Near-exact": 96, "Exact match": 99}[tag],
+                    points + bonus,
+                )
+                reason = why + (" · visible text agrees" if bonus else "")
+                found.append(
+                    dict(
+                        item,
+                        thumb=small,
+                        visual=sim,
+                        match=tag,
+                        confidence=confidence,
+                        reason=reason,
+                    )
+                )
+    return sorted(found, key=lambda r: (-r["confidence"], -r["visual"]))

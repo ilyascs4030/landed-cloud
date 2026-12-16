@@ -36,6 +36,7 @@ def norm(z):
 class Clip:
     def __init__(self):
         import onnxruntime as ort
+        ort.disable_telemetry_events()
 
         self.lock = threading.Lock()
         cfg = ort.SessionOptions()
@@ -99,6 +100,10 @@ def search(offers, q="", im=None, clip=None, extra=""):
         return []
     hits = []
     for pid, o in products.items():
+        import taxonomy as tx
+
+        if tx.reason(q, o["product"], o["specification"], pid):
+            continue
         name = o["product"] + " " + o["specification"]
         tokens = words(name + " " + pid)
         overlap = len(tokens & query) / max(1, len(query))
@@ -106,7 +111,7 @@ def search(offers, q="", im=None, clip=None, extra=""):
             overlap = 2.0
         if extra:
             overlap += 0.25 * len(words(extra) & tokens) / max(1, len(words(extra)))
-        score = overlap
+        score = max(overlap, 0.5 if tx.cat(q) else 0)
         if not q or score > 0:
             hits.append((score, pid))
     return [pid for _, pid in sorted(hits, key=lambda x: -x[0])]
